@@ -2271,3 +2271,464 @@ footer > button {
     padding: 18px;
   }
 }
+
+/* The shared Switch room is the primary coordination surface. */
+.switch-room-view {
+  width: 100%;
+}
+.switch-room-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin: 2px 0 27px;
+}
+.switch-room-intro h1 {
+  font-size: 30px;
+  letter-spacing: -1.2px;
+  margin-top: 8px;
+}
+.switch-room-intro p {
+  color: #787080;
+  font-size: 13px;
+  line-height: 1.8;
+  margin-top: 9px;
+}
+.switch-room-intro > .button {
+  flex-shrink: 0;
+}
+.switch-room-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 23px;
+  align-items: start;
+}
+.switch-conversation {
+  min-width: 0;
+  min-height: 620px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.switch-room-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  padding: 23px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(110deg, #fff, #f9f5fc);
+}
+.switch-room-title {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+}
+.switch-room-title > svg {
+  color: var(--purple);
+  flex-shrink: 0;
+}
+.switch-room-title p {
+  color: #83768e;
+  font-size: 11px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.switch-conversation > .empty {
+  flex: 1;
+  min-height: 400px;
+}
+.switch-message-list {
+  padding: 4px 24px;
+  flex: 1;
+}
+.switch-message {
+  display: flex;
+  gap: 13px;
+  padding: 22px 0;
+  border-bottom: 1px solid #efedf1;
+}
+.switch-message:last-child {
+  border-bottom: 0;
+}
+.switch-message-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: #eee7f6;
+  color: #8354ae;
+  font-size: 13px;
+  font-weight: 700;
+}
+.switch-message-content {
+  min-width: 0;
+  flex: 1;
+}
+.switch-message-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+}
+.switch-message-meta strong {
+  color: #4c4058;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.switch-message-meta time {
+  font-size: 10px;
+  color: #8b8194;
+  flex-shrink: 0;
+}
+.switch-message-content p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: #655a6f;
+  line-height: 1.9;
+  margin-top: 9px;
+}
+.switch-room-footer {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  padding: 14px 19px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.switch-room-footer small {
+  color: #897c93;
+  font-size: 10px;
+  line-height: 1.7;
+}
+.switch-room-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.switch-room-rail .card {
+  padding: 20px;
+}
+.switch-rail-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 7px;
+}
+.switch-rail-heading .button {
+  min-height: 30px;
+  width: 30px;
+}
+.switch-check-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 17px 0;
+}
+.switch-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  border: 1px solid #ebe5f0;
+  background: #fff;
+  border-radius: 10px;
+  padding: 12px;
+  min-width: 0;
+}
+.switch-check > span:first-child {
+  font-size: 11px;
+  color: #665b70;
+}
+.switch-check .badge {
+  white-space: nowrap;
+  font-size: 9px;
+}
+.switch-room-rail .switch-check-grid {
+  grid-template-columns: minmax(0, 1fr);
+  margin: 8px 0 14px;
+  gap: 8px;
+}
+.switch-room-rail .switch-check {
+  border: 0;
+  border-bottom: 1px solid #efebf3;
+  border-radius: 0;
+  padding: 10px 0;
+}
+.switch-text-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--purple);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 0;
+}
+.switch-team-card > p {
+  font-size: 11px;
+  color: #807389;
+  line-height: 1.8;
+  margin-top: 9px;
+}
+.switch-team-list {
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
+  margin: 21px 0;
+}
+.switch-team-list > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.switch-agent-icon {
+  width: 31px;
+  height: 31px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: #f0eaf7;
+  color: #9064b5;
+}
+.switch-team-list > div > div:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+}
+.switch-team-list strong {
+  display: block;
+  font-size: 11px;
+  text-transform: capitalize;
+  color: #5d4f6a;
+}
+.switch-team-list small {
+  display: block;
+  font-size: 9px;
+  color: #95849f;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.switch-team-list .badge {
+  font-size: 8px;
+}
+.switch-team-card .switch-team-empty {
+  color: #8c7c98;
+  background: #faf7fd;
+  border-radius: 10px;
+  padding: 14px;
+  margin: 16px 0;
+}
+.switch-runtime-note {
+  padding-top: 15px;
+  margin-top: 17px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.switch-runtime-note span {
+  color: #887494;
+  font-size: 10px;
+}
+.switch-runtime-note strong {
+  color: #655171;
+  font-size: 11px;
+  margin-left: auto;
+}
+.switch-runtime-note small {
+  flex-basis: 100%;
+  color: #9a88a6;
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+.switch-boundary-card {
+  background: #f6f1fa;
+}
+.switch-boundary-card > svg {
+  color: #936cb3;
+  margin-bottom: 11px;
+}
+.switch-boundary-card h3 {
+  font-size: 13px;
+}
+.switch-boundary-card p {
+  color: #867194;
+  font-size: 11px;
+  line-height: 1.9;
+  margin: 10px 0 13px;
+}
+.switch-boundary-card .button {
+  padding-left: 0;
+}
+.switch-connection-primary {
+  border-color: #dfd2eb;
+  background: linear-gradient(120deg, #fff, #faf6fd);
+}
+.switch-connection-primary .connection-top .eyebrow {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 8px;
+  color: #9674b0;
+}
+.switch-connection-primary .connection-top h3 {
+  font-size: 21px;
+}
+.switch-connection-primary .connection-copy {
+  margin-bottom: 0;
+}
+.switch-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin: 2px 0 17px;
+}
+.switch-setup-actions .button {
+  font-size: 11px;
+  min-height: 35px;
+}
+.switch-link-instructions {
+  border: 1px solid #e1d6ed;
+  border-radius: 12px;
+  background: white;
+  padding: 17px;
+  margin: 0 0 18px;
+}
+.switch-link-instructions h4 {
+  font-size: 13px;
+  color: #5e4472;
+  margin: 0 0 8px;
+}
+.switch-link-instructions p {
+  color: #786582;
+  font-size: 12px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.switch-link-instructions code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+  padding: 12px;
+  margin: 12px 0;
+  background: #f4eef9;
+  color: #75449a;
+  font-size: 13px;
+}
+.switch-link-instructions small {
+  display: block;
+  color: #9c89aa;
+  font-size: 10px;
+  margin: 9px 0;
+}
+.switch-prerequisites {
+  font-size: 11px;
+  color: #8a739a;
+  line-height: 1.8;
+  margin-top: 12px;
+}
+.switch-connection-primary .model-disclosure {
+  margin: 13px 0 0;
+}
+.slack-setup-help {
+  padding: 14px;
+  background: #faf7fd;
+  border-radius: 11px;
+  margin-bottom: 18px;
+}
+.slack-setup-help p {
+  color: #84718f;
+  font-size: 11px;
+  line-height: 1.8;
+  margin-bottom: 10px;
+}
+.slack-setup-help .button {
+  font-size: 10px;
+}
+@media (min-width: 1650px) {
+  .switch-room-grid {
+    grid-template-columns: minmax(0, 1fr) 350px;
+    gap: 27px;
+  }
+}
+@media (max-width: 1250px) {
+  .switch-room-grid {
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: 17px;
+  }
+  .switch-check-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1050px) {
+  .switch-room-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .switch-room-rail {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .switch-boundary-card {
+    grid-column: 1/-1;
+  }
+  .switch-conversation {
+    min-height: 520px;
+  }
+}
+@media (max-width: 760px) {
+  .switch-room-intro {
+    flex-wrap: wrap;
+    gap: 17px;
+    margin: 0 0 20px;
+  }
+  .switch-room-intro h1 {
+    font-size: 26px;
+  }
+  .switch-room-intro p {
+    font-size: 12px;
+  }
+  .switch-room-heading {
+    padding: 18px;
+    flex-wrap: wrap;
+  }
+  .switch-message-list {
+    padding: 0 16px;
+  }
+  .switch-message {
+    gap: 10px;
+  }
+  .switch-message-meta {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .switch-room-footer {
+    flex-wrap: wrap;
+    padding: 13px 16px;
+  }
+  .switch-room-rail {
+    display: flex;
+  }
+  .switch-check-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .switch-setup-actions .button {
+    flex: 1;
+  }
+  .switch-connection-primary .connection-footer .button-row {
+    flex-wrap: wrap;
+  }
+  .switch-connection-primary .connection-footer .button-row .button {
+    flex: 1;
+  }
+}

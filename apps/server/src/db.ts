@@ -9,15 +9,16 @@ import {
   type RunContext,
 } from "@creavate/shared";
 import { config, required } from "./config.js";
+import { databasePoolOptions } from "./database-config.js";
 let pool: pg.Pool | undefined;
 export function database() {
-  return (pool ??= new pg.Pool({
-    connectionString: required("DATABASE_URL"),
-    max: 10,
-    connectionTimeoutMillis: 5000,
-    statement_timeout: 15000,
-    ssl: config.DATABASE_SSL ? { rejectUnauthorized: true } : false,
-  }));
+  return (pool ??= new pg.Pool(
+    databasePoolOptions({
+      connectionString: required("DATABASE_URL"),
+      ssl: config.DATABASE_SSL,
+      caCertPath: config.DATABASE_CA_CERT_PATH,
+    }),
+  ));
 }
 export async function query<T extends pg.QueryResultRow = any>(
   sql: string,

@@ -39,8 +39,19 @@ import {
   ChevronRight,
   LoaderCircle,
   UserRound,
+  MessagesSquare,
 } from "lucide-react";
 import { Button, Card, Badge, Dialog } from "./components/ui";
+import {
+  AuthConfigurationError,
+  browserAuthConfiguration,
+  readAuthCallback,
+  restoreBrowserSession,
+  authFailureMessage,
+  describeAuthError,
+  browserOriginFailure,
+  reportAuthFailure,
+} from "./auth-bootstrap";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
@@ -51,6 +62,7 @@ import "@fontsource/manrope/700.css";
 import "@fontsource/manrope/800.css";
 import "./styles.css";
 type View =
+  | "room"
   | "home"
   | "inbox"
   | "deals"
@@ -61,6 +73,7 @@ type View =
   | "profile";
 type Row = Record<string, any>;
 const views: View[] = [
+  "room",
   "home",
   "inbox",
   "deals",
@@ -72,10 +85,11 @@ const views: View[] = [
 ];
 function currentView(): View {
   const requested = new URLSearchParams(location.search).get("view") as View;
-  return views.includes(requested) ? requested : "home";
+  return views.includes(requested) ? requested : "room";
 }
 const nav = [
-  { id: "home", name: "Home", icon: Home },
+  { id: "room", name: "Switch room", icon: MessagesSquare },
+  { id: "home", name: "Overview", icon: Home },
   { id: "inbox", name: "Inbox", icon: Inbox },
   { id: "deals", name: "Deals", icon: Handshake },
   { id: "approvals", name: "Approvals", icon: ShieldCheck },
@@ -168,6 +182,8 @@ function App() {
   const [view, setView] = useState<View>(currentView);
   const loadGeneration = useRef(0);
   const channelGeneration = useRef(0);
+  const switchGeneration = useRef(0);
+  const roomGeneration = useRef(0);
   const activeUser = useRef<string | null>(null);
   const [dataOwner, setDataOwner] = useState<string | null>(null);
   const [configAttempt, setConfigAttempt] = useState(0);
@@ -196,7 +212,9 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(
-    new URLSearchParams(location.search).get("connection_error") || "",
+    new URLSearchParams(location.search).get("connection_error") ||
+      readAuthCallback(location.href).error ||
+      "",
   );
   const [selected, setSelected] = useState<Row | null>(null);
   const [login, setLogin] = useState(false);
@@ -213,6 +231,24 @@ function App() {
   const [campaignEvents, setCampaignEvents] = useState<Row[]>([]);
   const [filter, setFilter] = useState("all");
   const [showCalls, setShowCalls] = useState(false);
+  const [switchSnapshot, setSwitchSnapshot] = useState<{
+    userId: string;
+    data: Row;
+  } | null>(null);
+  const [switchLoading, setSwitchLoading] = useState(false);
+  const [switchError, setSwitchError] = useState("");
+  const [roomSnapshot, setRoomSnapshot] = useState<{
+    userId: string;
+    roomId: string;
+    data: Row;
+    fetchedAt: string;
+  } | null>(null);
+  const [roomLoading, setRoomLoading] = useState(false);
+  const [roomError, setRoomError] = useState("");
+  const [identityLink, setIdentityLink] = useState<{
+    userId: string;
+    data: Row;
+  } | null>(null);
   const missingSetup = config
     ? [
         { key: "database", label: "Workspace database" },
@@ -227,6 +263,15 @@ function App() {
   const profile = ownsData ? profileData : null;
   const activities = ownsData ? activityData : [];
   const calls = ownsData ? callData : [];
+  const switchStatus =
+    switchSnapshot?.userId === session?.user.id ? switchSnapshot?.data : null;
+  const roomHistory =
+    roomSnapshot?.userId === session?.user.id &&
+    roomSnapshot?.roomId === profile?.room?.switch_id
+      ? roomSnapshot?.data
+      : null;
+  const currentIdentityLink =
+    identityLink?.userId === session?.user.id ? identityLink?.data : null;
   const api = useCallback(
     async (path: string, body?: unknown) => {
       const response = await fetch("/api" + path, {
@@ -251,41 +296,78 @@ function App() {
     let live = true;
     let cancel = () => {};
     setConfigFailed(false);
-    fetch("/api/config")
-      .then((r) => {
-        if (!r.ok) throw new Error("Configuration request failed");
-        return r.json();
-      })
-      .then((data) => {
-        if (!live) return;
-        setConfig(data);
-        if (data.supabaseUrl && data.supabaseKey) {
-          const c = createClient(data.supabaseUrl, data.supabaseKey, {
-            auth: { flowType: "pkce" },
-          });
-          setClient(c);
-          c.auth.getSession().then(({ data, error: authError }) => {
-            if (!live) return;
-            if (authError) setError(authError.message);
-            activeUser.current = data.session?.user.id || null;
-            setSession(data.session);
-            setAuthReady(true);
-          });
-          const { data: subscription } = c.auth.onAuthStateChange((_e, s) => {
-            if (live) {
-              activeUser.current = s?.user.id || null;
-              setSession(s);
-              setAuthReady(true);
-            }
-          });
-          cancel = () => subscription.subscription.unsubscribe();
-        } else setAuthReady(true);
-      })
-      .catch(() => {
+    setAuthReady(false);
+    async function initializeWorkspace() {
+      let data: Row;
+      try {
+        const response = await fetch("/api/config");
+        if (!response.ok) throw new Error("Configuration request failed");
+        data = await response.json();
+      } catch {
         if (!live) return;
         setConfigFailed(true);
-        setError("The server is unavailable. Start the API and try again.");
-      });
+        setError(
+          "The workspace API could not be reached or returned unreadable configuration. Check that the API is running, then try again.",
+        );
+        return;
+      }
+      if (!live) return;
+      setConfig(data);
+      try {
+        const authentication = browserAuthConfiguration(data);
+        if (!authentication) {
+          setAuthReady(true);
+          return;
+        }
+        const callback = readAuthCallback(location.href);
+        const originFailure = browserOriginFailure(location.href, data.webUrl);
+        if (originFailure) {
+          setError(authFailureMessage(originFailure));
+          void reportAuthFailure(originFailure, location.origin);
+        }
+        const c = createClient(authentication.url, authentication.key, {
+          auth: { flowType: "pkce" },
+        });
+        setClient(c);
+        const initialSession = restoreBrowserSession(c.auth, callback);
+        const { data: subscription } = c.auth.onAuthStateChange(
+          (event, currentSession) => {
+            if (!live) return;
+            activeUser.current = currentSession?.user.id || null;
+            setSession(currentSession);
+            setAuthReady(true);
+            if (event === "SIGNED_IN" && currentSession) setError("");
+          },
+        );
+        cancel = () => {
+          subscription.subscription.unsubscribe();
+          void c.auth.stopAutoRefresh();
+        };
+        const restored = await initialSession;
+        if (!live) return;
+        if (restored.error) setError(restored.error);
+        if (restored.diagnostic)
+          void reportAuthFailure(restored.diagnostic, location.origin);
+        activeUser.current = restored.session?.user.id || null;
+        setSession(restored.session);
+        setAuthReady(true);
+      } catch (error) {
+        if (!live) return;
+        setClient(null);
+        setAuthReady(true);
+        const diagnostic =
+          error instanceof AuthConfigurationError
+            ? describeAuthError(error)
+            : {
+                kind: "configuration" as const,
+                code: "unknown" as const,
+                reason: "configuration" as const,
+              };
+        setError(authFailureMessage(diagnostic));
+        void reportAuthFailure(diagnostic, location.origin);
+      }
+    }
+    void initializeWorkspace();
     return () => {
       live = false;
       cancel();
@@ -294,6 +376,15 @@ function App() {
   useEffect(() => {
     loadGeneration.current += 1;
     channelGeneration.current += 1;
+    switchGeneration.current += 1;
+    roomGeneration.current += 1;
+    setSwitchSnapshot(null);
+    setSwitchError("");
+    setSwitchLoading(false);
+    setRoomSnapshot(null);
+    setRoomError("");
+    setRoomLoading(false);
+    setIdentityLink(null);
     setDataOwner(null);
     setOverview(null);
     setProfile(null);
@@ -351,7 +442,7 @@ function App() {
       ? "inbox"
       : view === "agents"
         ? "runs"
-        : view === "profile"
+        : view === "profile" || view === "room"
           ? null
           : view === "activity"
             ? showCalls
@@ -447,6 +538,75 @@ function App() {
       void client.removeChannel(channel);
     };
   }, [client, session, load, workspaceConfigured]);
+  const refreshSwitchStatus = useCallback(async () => {
+    const userId = session?.user.id;
+    const generation = ++switchGeneration.current;
+    if (!userId || !workspaceConfigured) return;
+    setSwitchLoading(true);
+    setSwitchError("");
+    try {
+      const data = await api("/profile/switch/status");
+      if (
+        generation !== switchGeneration.current ||
+        activeUser.current !== userId
+      )
+        return;
+      setSwitchSnapshot({ userId, data });
+    } catch (e) {
+      if (generation === switchGeneration.current)
+        setSwitchError((e as Error).message);
+    } finally {
+      if (generation === switchGeneration.current) setSwitchLoading(false);
+    }
+  }, [session, workspaceConfigured, api]);
+  const refreshRoom = useCallback(async () => {
+    const userId = session?.user.id;
+    const generation = ++roomGeneration.current;
+    if (!userId || !workspaceConfigured || !profile?.room?.switch_id) return;
+    setRoomLoading(true);
+    setRoomError("");
+    try {
+      const data = await api("/switch/room");
+      if (
+        generation !== roomGeneration.current ||
+        activeUser.current !== userId
+      )
+        return;
+      setRoomSnapshot({
+        userId,
+        roomId: profile.room.switch_id,
+        data,
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (e) {
+      if (generation === roomGeneration.current)
+        setRoomError((e as Error).message);
+    } finally {
+      if (generation === roomGeneration.current) setRoomLoading(false);
+    }
+  }, [session, workspaceConfigured, api, profile?.room?.switch_id]);
+  useEffect(() => {
+    if (view === "profile" || view === "room") void refreshSwitchStatus();
+  }, [view, refreshSwitchStatus]);
+  useEffect(() => {
+    if (view === "room") void refreshRoom();
+  }, [view, refreshRoom]);
+  async function linkSwitchIdentity() {
+    if (!session || busy || !workspaceConfigured) return;
+    const userId = session.user.id;
+    setBusy(true);
+    setSwitchError("");
+    try {
+      const data = await api("/profile/switch/link", {});
+      if (activeUser.current !== userId) return;
+      setIdentityLink({ userId, data });
+      await refreshSwitchStatus();
+    } catch (e) {
+      if (activeUser.current === userId) setSwitchError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const refreshChannels = useCallback(
     async (cursor = "") => {
       const generation = ++channelGeneration.current;
@@ -534,6 +694,14 @@ function App() {
         return;
       }
       await load();
+      if (
+        path === "/setup/switch" ||
+        path.startsWith("/runtime/") ||
+        path.startsWith("/profile/slack/")
+      ) {
+        if (path === "/runtime/stop") setRoomSnapshot(null);
+        await refreshSwitchStatus();
+      }
       return data;
     } catch (e) {
       setError((e as Error).message);
@@ -543,6 +711,12 @@ function App() {
   }
   async function signIn(google = false) {
     if (!client) return;
+    const originFailure = browserOriginFailure(location.href, config?.webUrl);
+    if (originFailure) {
+      setError(authFailureMessage(originFailure));
+      void reportAuthFailure(originFailure, location.origin);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -555,7 +729,9 @@ function App() {
       if (result.error) throw result.error;
       if (!google) setLogin(false);
     } catch (e) {
-      setError((e as Error).message);
+      const diagnostic = describeAuthError(e);
+      setError(authFailureMessage(diagnostic));
+      void reportAuthFailure(diagnostic, location.origin);
     } finally {
       setBusy(false);
     }
@@ -603,6 +779,18 @@ function App() {
       JSON.stringify(r).toLowerCase().includes(search.toLowerCase()),
   );
   const runtime = profile?.runtime || config?.runtime;
+  const canStartAgents = !!(
+    profile?.google &&
+    profile?.slack?.channel_id &&
+    profile?.room &&
+    switchStatus?.core_reachable &&
+    switchStatus?.gateway_connected &&
+    switchStatus?.owner_verified &&
+    switchStatus?.creator_linked &&
+    switchStatus?.registration_key_owned &&
+    switchStatus?.agents?.length === 3 &&
+    switchStatus.agents.every((agent: Row) => agent.policy_verified)
+  );
   const userName =
     session?.user.user_metadata?.full_name?.split(" ")[0] || "creator";
   function exportCalls() {
@@ -801,6 +989,318 @@ function App() {
       </>
     );
   }
+  function renderSwitchChecks() {
+    const checks = [
+      ["Switch Core", "core_reachable", "Reachable", "Not reachable"],
+      ["Gateway", "gateway_connected", "Connected", "Not connected"],
+      ["Agent owner", "owner_verified", "Verified", "Not verified"],
+      [
+        "Registration key",
+        "registration_key_owned",
+        "Owner verified",
+        "Setup needed",
+      ],
+      ["Creator in Slack", "creator_linked", "Linked in Switch", "Link needed"],
+    ];
+    return (
+      <>
+        <div className="switch-check-grid">
+          {checks.map(([name, key, yes, no]) => (
+            <div className="switch-check" key={key}>
+              <span>{name}</span>
+              <Badge
+                tone={
+                  switchLoading
+                    ? "neutral"
+                    : switchStatus?.[key]
+                      ? "green"
+                      : "neutral"
+                }
+              >
+                {switchLoading
+                  ? "Checking"
+                  : switchStatus
+                    ? switchStatus[key]
+                      ? yes
+                      : no
+                    : "Not checked"}
+              </Badge>
+            </div>
+          ))}
+        </div>
+        {(switchError || switchStatus?.error) && (
+          <div className="inline-error" role="alert">
+            {switchError || switchStatus?.error}
+          </div>
+        )}
+      </>
+    );
+  }
+  function renderSwitchRoom() {
+    const events = Array.isArray(roomHistory?.events) ? roomHistory.events : [];
+    const registered = Array.isArray(switchStatus?.agents)
+      ? switchStatus.agents
+      : [];
+    return (
+      <div className="switch-room-view">
+        <div className="switch-room-intro">
+          <div>
+            <span className="eyebrow">YOUR COORDINATION WORKSPACE</span>
+            <h1>Switch room</h1>
+            <p>
+              One shared conversation for the creator, the agents and every
+              brand-deal handoff.
+            </p>
+          </div>
+          <Button variant="outline" onClick={() => navigate("profile")}>
+            <Settings2 size={15} />
+            Manage connections
+          </Button>
+        </div>
+        <div className="switch-room-grid">
+          <Card className="switch-conversation">
+            <div className="switch-room-heading">
+              <div className="switch-room-title">
+                <MessagesSquare size={21} />
+                <div>
+                  <h2>
+                    {profile?.room ? "Campaign room" : "Your shared room"}
+                  </h2>
+                  <p>
+                    {profile?.room
+                      ? `${profile.room.platform} · ${profile.room.channel_id}`
+                      : "Connect your Slack conversation through Switch"}
+                  </p>
+                </div>
+              </div>
+              <Badge tone={runtime?.ready ? "green" : "neutral"}>
+                {runtime?.ready
+                  ? "Agents connected"
+                  : runtime?.running
+                    ? "Agents connecting"
+                    : profile?.room
+                      ? "Agents stopped"
+                      : "Not connected"}
+              </Badge>
+            </div>
+            {!session ? (
+              <Empty
+                icon={MessagesSquare}
+                title="Your team starts in Switch"
+                description="Sign in, connect Slack and link your creator identity to bring the conversation and agents into one room."
+                action={
+                  <Button
+                    disabled={!authReady || !workspaceConfigured || !client}
+                    onClick={() => setLogin(true)}
+                  >
+                    Sign in <ArrowRight size={15} />
+                  </Button>
+                }
+              />
+            ) : !profile?.room ? (
+              <Empty
+                icon={Link2}
+                title="Connect your campaign room"
+                description="Set up Switch, authorize Slack and choose the channel your agents will share."
+                action={
+                  <Button onClick={() => navigate("profile")}>
+                    Set up connections <ArrowRight size={15} />
+                  </Button>
+                }
+              />
+            ) : roomError ? (
+              <Empty
+                icon={AlertCircle}
+                title="Couldn’t read the Switch room"
+                description={roomError}
+                action={
+                  <Button
+                    variant="outline"
+                    disabled={roomLoading}
+                    onClick={() => void refreshRoom()}
+                  >
+                    Try again
+                  </Button>
+                }
+              />
+            ) : roomLoading && !roomHistory ? (
+              <div className="empty" role="status">
+                <LoaderCircle className="spin" />
+                <p>Reading the real Switch room…</p>
+              </div>
+            ) : !roomHistory ? (
+              <Empty
+                icon={MessagesSquare}
+                title="Read the shared Switch room"
+                description="Room history can be read while the agents are stopped. Refresh to load the actual conversation."
+                action={
+                  <Button
+                    variant="outline"
+                    disabled={roomLoading}
+                    onClick={() => void refreshRoom()}
+                  >
+                    Read room <RefreshCw size={14} />
+                  </Button>
+                }
+              />
+            ) : !roomHistory.connected ? (
+              <Empty
+                icon={Link2}
+                title="Room history is not connected"
+                description="Review the Switch room and registered agent connection in Profile, then try again."
+                action={
+                  <Button variant="outline" onClick={() => navigate("profile")}>
+                    Review connection <ArrowRight size={14} />
+                  </Button>
+                }
+              />
+            ) : events.length ? (
+              <div className="switch-message-list">
+                {events.map((event: Row, index: number) => {
+                  const body = String(event.body || "")
+                    .replace(/(?:^|\n)CREAVATE\/1 [A-Za-z0-9_.-]+(?=\n|$)/g, "")
+                    .trim();
+                  return (
+                    <article
+                      className="switch-message"
+                      key={`${event.timestamp}:${event.sender}:${index}`}
+                    >
+                      <div className="switch-message-avatar" aria-hidden="true">
+                        {String(event.sender_name || event.sender || "?")
+                          .slice(0, 1)
+                          .toUpperCase()}
+                      </div>
+                      <div className="switch-message-content">
+                        <div className="switch-message-meta">
+                          <strong>{event.sender_name || event.sender}</strong>
+                          <time>{date(event.timestamp)}</time>
+                        </div>
+                        <p>
+                          {body ||
+                            "Workflow control envelope; review the recorded trace in Activity."}
+                        </p>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <Empty
+                icon={MessagesSquare}
+                title="No recent room messages"
+                description="This view reads Switch’s actual room history. New inquiry analysis, approval requests and real execution results will appear as the workflow runs."
+              />
+            )}
+            <div className="switch-room-footer">
+              <small>
+                {roomHistory && roomSnapshot
+                  ? "History read " + date(roomSnapshot.fetchedAt)
+                  : "Room history comes from Switch"}
+                {roomHistory?.has_more
+                  ? " · Earlier messages are available in Slack"
+                  : ""}
+              </small>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={
+                  !session ||
+                  !workspaceConfigured ||
+                  !profile?.room?.switch_id ||
+                  roomLoading
+                }
+                onClick={() => void refreshRoom()}
+              >
+                <RefreshCw size={14} className={roomLoading ? "spin" : ""} />
+                Refresh room
+              </Button>
+            </div>
+          </Card>
+          <aside className="switch-room-rail">
+            <Card className="switch-status-card">
+              <div className="switch-rail-heading">
+                <h2>Connection checks</h2>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Refresh Switch status"
+                  disabled={!session || switchLoading || !workspaceConfigured}
+                  onClick={() => {
+                    void load();
+                    void refreshSwitchStatus();
+                  }}
+                >
+                  <RefreshCw
+                    size={15}
+                    className={switchLoading ? "spin" : ""}
+                  />
+                </Button>
+              </div>
+              {renderSwitchChecks()}
+              <button
+                className="switch-text-link"
+                onClick={() => navigate("profile")}
+              >
+                Complete setup <ArrowRight size={14} />
+              </button>
+            </Card>
+            <Card className="switch-team-card">
+              <h2>Room agents</h2>
+              <p>Separate identities, coordinated through Switch.</p>
+              {registered.length ? (
+                <div className="switch-team-list">
+                  {registered.map((agent: Row) => (
+                    <div key={agent.role}>
+                      <div className="switch-agent-icon">
+                        <Workflow size={16} />
+                      </div>
+                      <div>
+                        <strong>{label(agent.role)}</strong>
+                        <small>{agent.name || agent.id}</small>
+                      </div>
+                      <Badge tone={agent.policy_verified ? "green" : "amber"}>
+                        {agent.policy_verified
+                          ? "Policy verified"
+                          : "Review policy"}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="switch-team-empty">
+                  {switchLoading
+                    ? "Checking registered identities…"
+                    : switchStatus
+                      ? "No registered identities returned. Connect the room in Profile."
+                      : "Sign in and check the Switch connection to see its registered identities."}
+                </p>
+              )}
+              <div className="switch-runtime-note">
+                <span>Agent runtime</span>
+                <strong>OpenCode</strong>
+                <small>{runtime?.model || "Model not configured"}</small>
+              </div>
+            </Card>
+            <Card className="switch-boundary-card">
+              <ShieldCheck size={20} />
+              <h3>You approve the work</h3>
+              <p>
+                Room messages coordinate the team. Campaign tools still verify
+                your recorded approval before every write.
+              </p>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate("approvals")}
+              >
+                Review approvals <ArrowRight size={14} />
+              </Button>
+            </Card>
+          </aside>
+        </div>
+      </div>
+    );
+  }
   function renderProfile() {
     return (
       <div className="profile-grid">
@@ -833,7 +1333,7 @@ function App() {
               <p>Sign in before authorizing Google or Slack.</p>
             </div>
             <Button
-              disabled={!authReady || !workspaceConfigured}
+              disabled={!authReady || !workspaceConfigured || !client}
               onClick={() => setLogin(true)}
             >
               Sign in <ArrowRight size={15} />
@@ -873,6 +1373,124 @@ function App() {
           </div>
           <Badge tone="purple">Creator controlled</Badge>
         </div>
+        <Card className="connection switch-connection switch-connection-primary">
+          <div className="connection-top">
+            <div className="app-logo purple">
+              <MessagesSquare size={25} />
+            </div>
+            <div>
+              <span className="eyebrow">COORDINATION LAYER</span>
+              <h3>Switch</h3>
+              <p>Your shared room, context and agent handoffs</p>
+            </div>
+            <Badge tone={runtime?.ready ? "green" : "neutral"}>
+              {runtime?.ready ? "Agents connected" : "Setup needed"}
+            </Badge>
+          </div>
+          <p className="connection-copy">
+            Switch is where Talent Manager, Brand Agent and Campaign Agent
+            coordinate. Slack connects your conversation; OpenCode runs the
+            agents; Google provides campaign tools.
+          </p>
+          {renderSwitchChecks()}
+          <div className="switch-setup-actions">
+            <Button
+              variant="outline"
+              disabled={
+                busy || switchLoading || !session || !workspaceConfigured
+              }
+              onClick={() => void refreshSwitchStatus()}
+            >
+              <RefreshCw size={14} className={switchLoading ? "spin" : ""} />
+              Refresh status
+            </Button>
+            <Button
+              variant="outline"
+              disabled={
+                busy ||
+                !profile?.slack ||
+                !switchStatus?.gateway_connected ||
+                switchStatus?.creator_linked
+              }
+              onClick={() => void linkSwitchIdentity()}
+            >
+              <UserRound size={14} />
+              {switchStatus?.creator_linked
+                ? "Slack identity linked"
+                : "Link Slack identity"}
+            </Button>
+          </div>
+          {currentIdentityLink &&
+            !currentIdentityLink.verified &&
+            (currentIdentityLink.instructions || currentIdentityLink.code) && (
+              <div className="switch-link-instructions" role="status">
+                <h4>Confirm your Slack identity</h4>
+                {currentIdentityLink.instructions && (
+                  <p>{currentIdentityLink.instructions}</p>
+                )}
+                {currentIdentityLink.code && (
+                  <code>{currentIdentityLink.code}</code>
+                )}
+                {currentIdentityLink.expires_at && (
+                  <small>Expires {date(currentIdentityLink.expires_at)}</small>
+                )}
+                <p>
+                  Complete the instruction in Slack, then refresh the connection
+                  status here.
+                </p>
+              </div>
+            )}
+          <div className="connection-footer">
+            <small>
+              {profile?.room
+                ? "Room " + profile.room.switch_id
+                : "Authorize Slack and select your campaign channel, then connect the room."}
+            </small>
+            <div className="button-row">
+              <Button
+                variant="outline"
+                disabled={
+                  busy ||
+                  !profile?.slack?.channel_id ||
+                  !switchStatus?.owner_verified ||
+                  !switchStatus?.registration_key_owned
+                }
+                onClick={() => void action("/setup/switch")}
+              >
+                <Link2 size={14} />
+                Connect room
+              </Button>
+              <Button
+                disabled={busy || (!runtime?.running && !canStartAgents)}
+                onClick={() =>
+                  void action(
+                    runtime?.running ? "/runtime/stop" : "/runtime/start",
+                  )
+                }
+              >
+                {runtime?.running ? <Square size={14} /> : <Play size={14} />}{" "}
+                {runtime?.running ? "Stop agents" : "Start agents"}
+              </Button>
+            </div>
+          </div>
+          {!canStartAgents && !runtime?.running && (
+            <p className="switch-prerequisites">
+              Starting requires Google authorization, a selected Slack channel,
+              the verified creator link, a room, and all three registered agents
+              with the correct policy.
+            </p>
+          )}
+          <p className="model-disclosure">
+            Agent runtime: OpenCode · Model:{" "}
+            {runtime?.model || "Not configured"}. Inquiry and brief content is
+            sent to this model when agents run.
+          </p>
+          {runtime?.error && (
+            <div className="inline-error" role="alert">
+              {runtime.error}
+            </div>
+          )}
+        </Card>
         <Card className="connection">
           <div className="connection-top">
             <div className="app-logo google-mark">G</div>
@@ -957,9 +1575,37 @@ function App() {
             </Badge>
           </div>
           <p className="connection-copy">
-            Meet your agents in a shared room. Review the deal and exact actions
-            before anything is created.
+            Slack is your chat bridge into Switch. Review the deal and exact
+            actions in the shared room before anything is created.
           </p>
+          {!config?.slackOAuthConfigured && (
+            <div className="slack-setup-help">
+              <p>
+                First create the Slack app in your workspace and configure its
+                OAuth settings.
+              </p>
+              <div className="button-row">
+                <Button asChild variant="outline" size="sm">
+                  <a
+                    href="/api/setup/slack/manifest"
+                    download="creavate-slack-manifest.json"
+                  >
+                    <ArrowDownToLine size={13} />
+                    Download Slack manifest
+                  </a>
+                </Button>
+                <Button asChild variant="ghost" size="sm">
+                  <a
+                    href="https://api.slack.com/apps"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Create Slack app <ArrowUpRight size={13} />
+                  </a>
+                </Button>
+              </div>
+            </div>
+          )}
           {profile?.slack ? (
             <>
               <div className="connection-account">
@@ -1064,76 +1710,6 @@ function App() {
             </Button>
           </div>
         </Card>
-        <Card className="connection switch-connection">
-          <div className="connection-top">
-            <div className="app-logo purple">
-              <Workflow size={24} />
-            </div>
-            <div>
-              <h3>Your agent room</h3>
-              <p>Powered by Switch + OpenCode</p>
-            </div>
-            <Badge
-              tone={
-                runtime?.ready ? "green" : profile?.room ? "purple" : "neutral"
-              }
-            >
-              {runtime?.ready
-                ? "Live"
-                : profile?.room
-                  ? "Room configured"
-                  : "Not connected"}
-            </Badge>
-          </div>
-          <p className="connection-copy">
-            Three teammates with distinct responsibilities, working together
-            through the same room.
-          </p>
-          <p className="model-disclosure">
-            Model: {runtime?.model || "Not configured"}. Inquiry and brief
-            content is sent to this model for analysis when agents run.
-          </p>
-          <div className="agent-mini-list">
-            {["Talent Manager", "Brand Agent", "Campaign Agent"].map(
-              (name, i) => (
-                <span key={name}>
-                  <div className={"agent-dot agent-dot-" + i} />
-                  {name}
-                </span>
-              ),
-            )}
-          </div>
-          {runtime?.error && (
-            <div className="inline-error">{runtime.error}</div>
-          )}
-          <div className="connection-footer">
-            <small>
-              {profile?.room
-                ? "Room " + short(profile.room.switch_id)
-                : "Connect Slack and choose a channel first."}
-            </small>
-            <div className="button-row">
-              <Button
-                variant="outline"
-                disabled={busy || !profile?.slack?.channel_id}
-                onClick={() => void action("/setup/switch")}
-              >
-                <Link2 size={14} /> Connect room
-              </Button>
-              <Button
-                disabled={busy || !profile?.room}
-                onClick={() =>
-                  void action(
-                    runtime?.running ? "/runtime/stop" : "/runtime/start",
-                  )
-                }
-              >
-                {runtime?.running ? <Square size={14} /> : <Play size={14} />}{" "}
-                {runtime?.running ? "Stop agents" : "Start agents"}
-              </Button>
-            </div>
-          </div>
-        </Card>
         <Card className="privacy-card">
           <ShieldCheck size={20} />
           <div>
@@ -1192,10 +1768,10 @@ function App() {
           </button>
           <a
             className="brand"
-            href="?view=home"
+            href="?view=room"
             onClick={(e) => {
               e.preventDefault();
-              navigate("home");
+              navigate("room");
             }}
           >
             <Mark />
@@ -1305,7 +1881,11 @@ function App() {
               <strong>
                 {view === "profile"
                   ? "Profile"
-                  : label(view)[0].toUpperCase() + label(view).slice(1)}
+                  : view === "room"
+                    ? "Switch room"
+                    : view === "home"
+                      ? "Overview"
+                      : label(view)[0].toUpperCase() + label(view).slice(1)}
               </strong>
             </div>
             <div className="top-actions">
@@ -1356,7 +1936,22 @@ function App() {
             {(error || loadError) && (
               <div className="alert alert-error" role="alert">
                 <AlertCircle size={17} />
-                <span>{error || loadError}</span>
+                <span>
+                  {error || loadError}
+                  {browserOriginFailure(location.href, config?.webUrl) && (
+                    <>
+                      <br />
+                      <a
+                        href={new URL(
+                          "/?view=profile",
+                          new URL(config!.webUrl).origin,
+                        ).toString()}
+                      >
+                        Open the configured workspace address
+                      </a>
+                    </>
+                  )}
+                </span>
                 <button
                   aria-label="Dismiss error"
                   onClick={() => {
@@ -1392,6 +1987,8 @@ function App() {
               </div>
             ) : view === "profile" ? (
               renderProfile()
+            ) : view === "room" ? (
+              renderSwitchRoom()
             ) : (
               <div className="dashboard-grid">
                 <div className="primary-content">
@@ -1866,7 +2463,10 @@ function App() {
         title="Welcome to Creavate"
         description="Sign in to your creator workspace."
       >
-        {workspaceConfigured && config?.supabaseUrl && config?.supabaseKey ? (
+        {workspaceConfigured &&
+        client &&
+        config?.supabaseUrl &&
+        config?.supabaseKey ? (
           <form
             className="login-form"
             onSubmit={(e) => {
@@ -1876,7 +2476,7 @@ function App() {
           >
             <Button
               type="button"
-              disabled={busy}
+              disabled={busy || !authReady}
               onClick={() => void signIn(true)}
             >
               <span className="google-mark small-logo">G</span> Continue with
@@ -1901,7 +2501,10 @@ function App() {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </label>
-            <Button type="submit" disabled={busy || !email || !password}>
+            <Button
+              type="submit"
+              disabled={busy || !authReady || !email || !password}
+            >
               Sign in <ArrowRight size={15} />
             </Button>
             {error && (

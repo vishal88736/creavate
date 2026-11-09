@@ -32,6 +32,9 @@ Keep entries short. Proposed items are not approvals.
 | D025 | Implemented, grant pending | Request gmail.readonly for threads/attachments/watch, drive.file for app-created or explicitly granted campaign files, and calendar.events for approved deadline events. Optional GOOGLE_DRIVE_READ_ALL adds drive.readonly for arbitrary existing brief search/read; renewed consent is required. No Gmail send/modify or arbitrary Drive write scope is requested. |
 | D026 | Implemented | Bind every Google action to the encrypted connection version and account recorded in its immutable plan. Reauthorization invalidates pending writes from the previous connection; reconcile partial artifacts before a new plan. |
 
-No Google scopes have actually been granted during this implementation. Scope selection is implemented; actual provider consent, file reachability and live least-privilege behavior remain unverified. drive.file does not read/search every existing Drive brief.
+| D027 | Implemented and live DB verified | Load the provider CA through DATABASE_CA_CERT_PATH, retain certificate/hostname checks, and reject DATABASE_URL TLS options that replace them. Apply the application migration to the empty live public schema; browser Auth/Realtime and provider consent remain separate gates. |
+| D028 | Implemented | Read the Supabase SDK cached initialize result to surface callback/session failures. Preserve automatic PKCE handling and perform no extra manual code exchange or synthetic sign-in. |
+
+Gmail/Drive/Calendar consent has not yet been verified. Scope selection is implemented; actual provider consent, file reachability and live least-privilege behavior remain unverified. drive.file does not read/search every existing Drive brief.
 
 Evidence and the protocol/documentation discrepancies are recorded in [SWITCH_INTEGRATION.md](SWITCH_INTEGRATION.md).

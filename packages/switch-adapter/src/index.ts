@@ -1,6 +1,6 @@
 // Wire contract verified against sandbox-quantum/switch 0d2a57ce643a57a56cd955f6a80324327558f0dd.
 // This module is the sole boundary for Switch protocol and Gateway details.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "@creavate/shared";
 const ConnectionStateSchema = z.object({
@@ -54,9 +54,57 @@ export interface SwitchClient {
   }>;
   participants(): Promise<Participant[]>;
 }
-export async function* decodeSSE(body: ReadableStream<Uint8Array>) {
+function switchBaseAddress(base: string): URL {
+  let address: URL;
+  try {
+    address = new URL(base);
+  } catch {
+    throw new AppError(
+      400,
+      "Switch requires a valid HTTPS or loopback HTTP address",
+    );
+  }
+  const localHttp =
+    address.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(address.hostname);
+  if (
+    (!localHttp && address.protocol !== "https:") ||
+    address.username ||
+    address.password
+  )
+    throw new AppError(
+      400,
+      "Switch requires HTTPS or loopback HTTP without URL credentials",
+    );
+  return address;
+}
+/** GET /health/ready is documented and observed on the pinned Core deployment. */
+export async function switchReadiness(base: string): Promise<boolean> {
+  const address = switchBaseAddress(base);
+  try {
+    const response = await fetch(new URL("/health/ready", address), {
+      method: "GET",
+      signal: AbortSignal.timeout(5000),
+      redirect: "error",
+    });
+    return response.status === 200;
+  } catch {
+    return false;
+  }
+}
+export async function* decodeSSE(
+  body: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+) {
   const reader = body.getReader(),
     decoder = new TextDecoder();
+  // Abort fetch plus the reader: a quiet SSE stream otherwise leaves the next
+  // read pending even after a failed heartbeat has marked the lease unusable.
+  const cancel = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) cancel();
   let buffer = "",
     event = "message",
     data: string[] = [],
@@ -88,6 +136,7 @@ export async function* decodeSSE(body: ReadableStream<Uint8Array>) {
       }
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
 }
@@ -108,12 +157,7 @@ export class HttpSwitchClient implements SwitchClient {
     } = {},
   ) {
     this.connectionId = options.connectionId || randomUUID();
-    const u = new URL(baseUrl);
-    if (
-      u.protocol !== "https:" &&
-      !["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)
-    )
-      throw new AppError(400, "Switch requires HTTPS or loopback");
+    switchBaseAddress(baseUrl);
   }
   private async request(
     path: string,
@@ -236,6 +280,8 @@ export class HttpSwitchClient implements SwitchClient {
     signal: AbortSignal,
   ) {
     this.roomId = roomId;
+    const transportAbort = new AbortController();
+    const transportSignal = AbortSignal.any([signal, transportAbort.signal]);
     const u = new URL(`/agents/${this.agentId}/events`, this.baseUrl);
     u.search = new URLSearchParams({
       connection_id: this.connectionId,
@@ -252,14 +298,14 @@ export class HttpSwitchClient implements SwitchClient {
           ? { "Last-Event-ID": this.options.cursor }
           : {}),
       },
-      signal,
+      signal: transportSignal,
     });
     if (!res.ok || !res.body)
       throw new AppError(502, `Switch SSE returned ${res.status}`);
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let beatError: Error | undefined;
     try {
-      for await (const frame of decodeSSE(res.body)) {
+      for await (const frame of decodeSSE(res.body, transportSignal)) {
         if (signal.aborted) break;
         if (beatError) throw beatError;
         if (["gap", "evicted", "room_released"].includes(frame.event))
@@ -287,8 +333,14 @@ export class HttpSwitchClient implements SwitchClient {
               `/agents/${this.agentId}/connection/beat`,
               "POST",
               { connection_id: this.connectionId, generation: this.generation },
-            ).catch((e) => {
-              beatError = e;
+            ).catch((error: unknown) => {
+              if (signal.aborted || transportAbort.signal.aborted) return;
+              beatError =
+                error instanceof Error
+                  ? error
+                  : new Error("Switch heartbeat failed");
+              this.connected = false;
+              transportAbort.abort();
             });
           }, 2000);
           await this.joinRoom(roomId);
@@ -301,13 +353,18 @@ export class HttpSwitchClient implements SwitchClient {
           if (frame.id) await this.options.saveCursor?.(frame.id);
         }
       }
+      if (beatError) throw beatError;
       if (!signal.aborted)
         throw new AppError(
           502,
           "Switch stream ended; restart requires history reconciliation",
         );
+    } catch (error) {
+      if (beatError) throw beatError;
+      if (!signal.aborted) throw error;
     } finally {
       if (heartbeat) clearInterval(heartbeat);
+      transportAbort.abort();
       this.connected = false;
     }
   }
@@ -344,13 +401,123 @@ async function gatewayRequest(
   return res.json();
 }
 
+// Source: gateway/schemas.py and gateway/{auth_routes,api_keys,agents,collaborations}.py
+// at 0d2a57ce643a57a56cd955f6a80324327558f0dd. IDs stay opaque.
+const GatewayUserSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  email: z.string(),
+  role: z.string(),
+  created_at: z.string(),
+  server: z.object({
+    version: z.string().nullable(),
+    contracts: z.record(
+      z.string(),
+      z.object({ speaks: z.number().int(), accepts: z.number().int() }),
+    ),
+  }),
+  has_password: z.boolean().default(true),
+});
+const RegistrationKeySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  type: z.string(),
+  key_prefix: z.string(),
+  created_at: z.string(),
+});
+const CreatedRegistrationKeySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  key: z.string(),
+  created_at: z.string(),
+});
+const AddressingDimensionSchema = z.union([
+  z.literal("*"),
+  z.array(z.string()),
+]);
+const GatewayAgentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  owner_id: z.string().nullable(),
+  addressing_policy: z
+    .object({
+      rules: z.array(
+        z.object({
+          rooms: AddressingDimensionSchema,
+          room_groups: AddressingDimensionSchema,
+          users: AddressingDimensionSchema,
+          agents: AddressingDimensionSchema,
+          owner: z.boolean(),
+          owner_agents: z.boolean(),
+          platform: z.boolean(),
+        }),
+      ),
+    })
+    .nullable(),
+  can_manage: z.boolean(),
+});
+const GatewayBridgeSchema = z.object({
+  bridge_id: z.string(),
+  bridge_type: z.string(),
+  display_name: z.string(),
+  status: z.string(),
+  room_count: z.number().int().nonnegative(),
+  home_url: z.string().nullable(),
+});
+const LinkedIdentitySchema = z.object({
+  id: z.string(),
+  bridge_id: z.string(),
+  bridge_display_name: z.string(),
+  bridge_type: z.string(),
+  external_user_id: z.string(),
+  external_username: z.string(),
+  verified: z.boolean(),
+});
+const GatewayIdentityLinkSchema = z.object({
+  id: z.string(),
+  bridge_id: z.string(),
+  external_user_id: z.string(),
+  external_username: z.string(),
+  claimed_by: z.array(
+    z.object({
+      user_id: z.string(),
+      user_name: z.string(),
+      verified: z.boolean(),
+    }),
+  ),
+  link_request: z
+    .object({
+      user_id: z.string(),
+      code: z
+        .object({
+          code: z.string(),
+          expires_at: z.string(),
+          expires_in_seconds: z.number().int(),
+          instructions: z.string(),
+        })
+        .nullable(),
+    })
+    .nullable(),
+});
+export type GatewayUser = z.infer<typeof GatewayUserSchema>;
+export type GatewayRegistrationKey = z.infer<typeof RegistrationKeySchema>;
+export type GatewayCreatedRegistrationKey = z.infer<
+  typeof CreatedRegistrationKeySchema
+>;
+export type GatewayAgent = z.infer<typeof GatewayAgentSchema>;
+export type GatewayBridge = z.infer<typeof GatewayBridgeSchema>;
+export type GatewayLinkedIdentity = z.infer<typeof LinkedIdentitySchema>;
+export type GatewayIdentityLink = z.infer<typeof GatewayIdentityLinkSchema>;
+
 /** Gateway request shapes verified against the pinned Gateway schemas/routes. */
 export class SwitchGateway {
   constructor(
     private base: string,
     private email: string,
     private password: string,
-  ) {}
+  ) {
+    switchBaseAddress(base);
+  }
   private request(path: string, method = "GET", body?: unknown) {
     return gatewayRequest(
       this.base,
@@ -359,6 +526,91 @@ export class SwitchGateway {
       path,
       method,
       body,
+    );
+  }
+  async currentUser(): Promise<GatewayUser> {
+    return GatewayUserSchema.parse(await this.request("/auth/me"));
+  }
+  async listRegistrationKeys(): Promise<GatewayRegistrationKey[]> {
+    // The source route lists this signed-in user's visible keys of all types.
+    // This onboarding method returns only personal registration keys.
+    return z
+      .array(RegistrationKeySchema)
+      .parse(await this.request("/api-keys"))
+      .filter((key) => key.type === "registration");
+  }
+  async ownsRegistrationKey(candidate: string): Promise<boolean> {
+    const keys = await this.listRegistrationKeys();
+    // Application preflight limit, not a claimed Switch API pagination limit.
+    if (keys.length > 20)
+      throw new AppError(
+        409,
+        "Too many personal registration keys for bounded ownership verification; review the keys in Switch first",
+      );
+    // The pinned catalogue exposes only key_hash[:12], not a plaintext prefix.
+    const prefix = createHash("sha256")
+      .update(candidate)
+      .digest("hex")
+      .slice(0, 12);
+    const expected = Buffer.from(candidate);
+    for (const entry of keys.filter((key) => key.key_prefix === prefix)) {
+      const revealed = await this.revealRegistrationKey(entry.id);
+      const actual = Buffer.from(revealed.key);
+      if (
+        actual.length === expected.length &&
+        timingSafeEqual(actual, expected)
+      )
+        return true;
+    }
+    return false;
+  }
+  async createRegistrationKey(
+    label: string,
+  ): Promise<GatewayCreatedRegistrationKey> {
+    // Only the owner supplies this key to registration; never publish the result.
+    return CreatedRegistrationKeySchema.parse(
+      await this.request("/api-keys", "POST", { label }),
+    );
+  }
+  async revealRegistrationKey(id: string): Promise<{ key: string }> {
+    return z
+      .object({ key: z.string() })
+      .parse(
+        await this.request("/api-keys/" + encodeURIComponent(id) + "/reveal"),
+      );
+  }
+  async listAgents(): Promise<GatewayAgent[]> {
+    return z.array(GatewayAgentSchema).parse(await this.request("/agents"));
+  }
+  async listBridges(): Promise<GatewayBridge[]> {
+    return z
+      .array(GatewayBridgeSchema)
+      .parse(await this.request("/collaborations"));
+  }
+  async listConfirmedIdentities(): Promise<GatewayLinkedIdentity[]> {
+    // The route also includes legacy links marked verified=false. They must
+    // not be presented as a confirmation of the current human's Slack account.
+    return z
+      .array(LinkedIdentitySchema)
+      .parse(await this.request("/auth/me/identities"))
+      .filter((identity) => identity.verified);
+  }
+  async requestSlackIdentityLink(
+    bridgeId: string,
+    input: { externalUserId: string; username: string },
+  ): Promise<GatewayIdentityLink> {
+    // Source ClaimIdentityRequest: omit user_id to link the authenticated
+    // caller, and explicitly opt into the required human confirmation step.
+    return GatewayIdentityLinkSchema.parse(
+      await this.request(
+        "/collaborations/" + encodeURIComponent(bridgeId) + "/identities",
+        "POST",
+        {
+          external_user_id: input.externalUserId,
+          username: input.username,
+          expects_confirmation: true,
+        },
+      ),
     );
   }
   listRooms(): Promise<

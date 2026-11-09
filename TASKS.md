@@ -80,3 +80,15 @@ Tests using the local test auth schema do not establish live Supabase behavior. 
 - [x] Remove inherited terminal color conflicts from the local development launcher.
 - [ ] Supply real Supabase database/auth and Google/Slack OAuth application settings; sign-in and consent remain blocked until configured.
 - [ ] Verify the viewport layout and connection flows in an attached browser and against real accounts.
+
+## Populated environment follow-up
+
+- [x] Inspect populated configuration without printing credentials; configure the owner supplied by the user.
+- [x] Reproduce PostgreSQL certificate-chain failure and configure the source-verified Supabase CA with verification enabled.
+- [x] Apply/read back the real application migration in the previously empty Supabase public schema.
+- [x] Validate Supabase authentication settings/key and matching database/auth project.
+- [x] Make local .env edits trigger backend reload; sanitize configuration validation errors.
+- [x] Surface cached SDK initialization/callback errors without adding another PKCE exchange; verify 97 combined unit tests and 14 database regressions.
+- [x] Reproduce Google's redirect_uri_mismatch and provide the actual two distinct callbacks.
+- [ ] Verify a completed browser sign-in and authenticated application profile, beyond opening the Profile route.
+- [ ] Complete/verify Google Workspace consent; configure Slack and Switch credentials before their live gates.

@@ -15,6 +15,7 @@ import {
   HttpSwitchClient,
   SwitchGateway,
   type RoomMessage,
+  type GatewayAgent,
 } from "@creavate/switch-adapter";
 import { OpenCodeProvider } from "@creavate/agents";
 import { config, required } from "./config.js";
@@ -67,100 +68,238 @@ export async function identities(uid: string) {
     }),
   ) as Record<Role, { id?: string; key?: string; name: string }>;
 }
+export function assertSwitchAgentBinding(
+  agent: GatewayAgent | undefined,
+  role: Role,
+  ownerId: string,
+  roomId?: string,
+) {
+  if (!agent || agent.name !== agentNames[role])
+    throw new AppError(
+      409,
+      `The registered ${role} identity does not match Switch`,
+    );
+  if (agent.owner_id !== ownerId)
+    throw new AppError(
+      403,
+      `The ${role} identity belongs to another Switch owner`,
+    );
+  const rules = agent.addressing_policy?.rules;
+  // Switch's no-policy/no-rules state is open, not deny-all. The app requires
+  // owner-scoped human and same-owner agent addressing, preserving the
+  // deployment's policy rather than widening it to make a handoff succeed.
+  if (
+    !rules?.length ||
+    rules.some(
+      (rule) =>
+        rule.users === "*" ||
+        rule.users.length > 0 ||
+        rule.agents === "*" ||
+        rule.agents.length > 0 ||
+        rule.platform,
+    )
+  )
+    throw new AppError(
+      403,
+      `Set ${role} to the Switch owner and owner's agents addressing policy`,
+    );
+  const relevant = rules.filter(
+    (rule) =>
+      (rule.rooms === "*" || (!!roomId && rule.rooms.includes(roomId))) &&
+      rule.room_groups === "*",
+  );
+  if (
+    !relevant.some((rule) => rule.owner) ||
+    !relevant.some((rule) => rule.owner_agents)
+  )
+    throw new AppError(
+      403,
+      `Allow the Switch owner and owner's agents to address ${role} in the campaign room`,
+    );
+}
 export async function setupSwitch(uid: string) {
   const person = await owner();
   if (person.id !== uid)
     throw new AppError(403, "Only the configured creator can provision agents");
-  const current = await identities(uid);
-  for (const role of Object.keys(agentNames) as Role[]) {
-    if (current[role].id && current[role].key) continue;
-    const client = new HttpSwitchClient(
-      config.SWITCH_BASE_URL,
-      "",
-      required("SWITCH_REGISTRATION_KEY"),
-    );
-    await audit(
-      { userId: uid, role },
-      "switch.registerAgent",
-      { name: agentNames[role] },
-      async () => {
-        const registered = await client.registerAgent(
-          agentNames[role],
-          required("SWITCH_REGISTRATION_KEY"),
-        );
-        await transaction(async (db) => {
-          await db.query(
-            "insert into switch_agents(user_id,role,switch_id,name) values($1,$2,$3,$4)",
-            [uid, role, registered.id, agentNames[role]],
-          );
-          await db.query(
-            "insert into switch_agent_credentials(user_id,role,encrypted_key) values($1,$2,$3)",
-            [
-              uid,
-              role,
-              encrypt(
-                registered.api_key,
-                required("TOKEN_ENCRYPTION_KEY"),
-                uid + ":switch:" + role,
-              ),
-            ],
-          );
-        });
-        return { id: registered.id, name: agentNames[role] };
-      },
-    );
-  }
-  const agents = await identities(uid);
   const slack = await slackConnection(uid);
   if (!slack.channel_id)
     throw new AppError(
       409,
       "Select a Slack channel before connecting the room",
     );
-  let roomId = config.SWITCH_ROOM_ID;
+  if (
+    !person.identity_verified_at ||
+    !person.slack_user_id ||
+    person.slack_user_id !== slack.slack_user_id
+  )
+    throw new AppError(
+      409,
+      "Connect Slack in Profile to verify the creator before provisioning the room",
+    );
   const gateway = new SwitchGateway(
     config.SWITCH_BASE_URL,
     required("SWITCH_GATEWAY_EMAIL"),
     required("SWITCH_GATEWAY_PASSWORD"),
   );
+  const gatewayUser = await gateway.currentUser();
+  let roomId = config.SWITCH_ROOM_ID;
+  let selected: Awaited<ReturnType<SwitchGateway["getRoom"]>> | undefined;
   if (roomId) {
-    const selected = await gateway.getRoom(roomId);
-    if (selected.external_channel_id !== slack.channel_id)
+    selected = await gateway.getRoom(roomId);
+    if (
+      selected.external_channel_id !== slack.channel_id ||
+      (slack.bridge_id && selected.bridge_id !== slack.bridge_id)
+    )
       throw new AppError(
         409,
-        "Configured Switch room belongs to another Slack channel",
+        "Configured Switch room belongs to another Slack channel or bridge",
       );
-  }
-  if (!roomId) {
+  } else {
     const rooms = await gateway.listRooms();
     if (!Array.isArray(rooms))
       throw new AppError(502, "Unexpected Switch room list");
-    const found = rooms.find(
-      (x: any) =>
-        x.external_channel_id === slack.channel_id &&
-        (!slack.bridge_id || x.bridge_id === slack.bridge_id),
+    const matches = rooms.filter(
+      (room) =>
+        room.external_channel_id === slack.channel_id &&
+        (!slack.bridge_id || room.bridge_id === slack.bridge_id),
     );
-    if (found) roomId = found.id;
-    else {
-      if (!slack.bridge_id)
-        throw new AppError(
-          409,
-          "Connect the Slack bridge in Switch before adopting its channel",
-        );
-      const result = await gateway.adoptChannel({
-        name: "Creavate campaigns",
-        description: "Creator sponsorship coordination",
-        bridgeId: slack.bridge_id,
-        channelId: slack.channel_id,
-        agentIds: Object.values(agents).map((x) => x.id!),
-      });
-      roomId = result.id;
+    if (matches.length > 1)
+      throw new AppError(
+        409,
+        "Select the Slack connection's Switch bridge before adopting its channel",
+      );
+    selected = matches[0];
+    roomId = selected?.id;
+  }
+  const bridgeId = slack.bridge_id || selected?.bridge_id;
+  if (!bridgeId)
+    throw new AppError(
+      409,
+      "Connect the Slack bridge in Switch before adopting its channel",
+    );
+  const bridge = (await gateway.listBridges()).find(
+    (entry) => entry.bridge_id === bridgeId,
+  );
+  if (!bridge || bridge.bridge_type !== "slack" || bridge.status !== "active")
+    throw new AppError(
+      409,
+      "Start the selected Slack bridge in Switch before connecting the room",
+    );
+  const creatorLink = (await gateway.listConfirmedIdentities()).find(
+    (identity) =>
+      identity.verified &&
+      identity.bridge_type === "slack" &&
+      identity.bridge_id === bridgeId &&
+      identity.external_user_id === slack.slack_user_id,
+  );
+  if (!creatorLink)
+    throw new AppError(
+      409,
+      "Link and confirm this Slack identity in the same Switch owner account before connecting the room",
+    );
+  const current = await identities(uid);
+  let deployed = await gateway.listAgents();
+  const roles = Object.keys(agentNames) as Role[];
+  for (const role of roles) {
+    if (current[role].id && current[role].key) {
+      assertSwitchAgentBinding(
+        deployed.find((agent) => agent.id === current[role].id),
+        role,
+        gatewayUser.id,
+        roomId,
+      );
+    } else if (deployed.some((agent) => agent.name === agentNames[role])) {
+      throw new AppError(
+        409,
+        `Switch already has ${agentNames[role]}; import its existing credential instead of overwriting it`,
+      );
     }
   }
+  if (roles.some((role) => !current[role].id || !current[role].key)) {
+    const registrationKey = required("SWITCH_REGISTRATION_KEY");
+    if (!(await gateway.ownsRegistrationKey(registrationKey)))
+      throw new AppError(
+        403,
+        "Use a personal registration key from the same Switch owner account",
+      );
+    for (const role of roles) {
+      if (current[role].id && current[role].key) continue;
+      const client = new HttpSwitchClient(
+        config.SWITCH_BASE_URL,
+        "",
+        registrationKey,
+      );
+      await audit(
+        { userId: uid, role },
+        "switch.registerAgent",
+        { name: agentNames[role] },
+        async () => {
+          const registered = await client.registerAgent(
+            agentNames[role],
+            registrationKey,
+          );
+          deployed = await gateway.listAgents();
+          assertSwitchAgentBinding(
+            deployed.find((agent) => agent.id === registered.id),
+            role,
+            gatewayUser.id,
+            roomId,
+          );
+          await transaction(async (db) => {
+            await db.query(
+              "insert into switch_agents(user_id,role,switch_id,name) values($1,$2,$3,$4)",
+              [uid, role, registered.id, agentNames[role]],
+            );
+            await db.query(
+              "insert into switch_agent_credentials(user_id,role,encrypted_key) values($1,$2,$3)",
+              [
+                uid,
+                role,
+                encrypt(
+                  registered.api_key,
+                  required("TOKEN_ENCRYPTION_KEY"),
+                  uid + ":switch:" + role,
+                ),
+              ],
+            );
+          });
+          current[role] = {
+            id: registered.id,
+            key: registered.api_key,
+            name: agentNames[role],
+          };
+          return {
+            id: registered.id,
+            name: agentNames[role],
+            owner_id: gatewayUser.id,
+          };
+        },
+      );
+    }
+  }
+  if (!roomId) {
+    const result = await gateway.adoptChannel({
+      name: "Creavate campaigns",
+      description: "Creator sponsorship coordination",
+      bridgeId,
+      channelId: slack.channel_id,
+      agentIds: roles.map((role) => current[role].id!),
+    });
+    roomId = result.id;
+  }
   if (!roomId) throw new AppError(502, "Switch did not return a room ID");
+  const actualRoom = await gateway.getRoom(roomId);
+  if (
+    actualRoom.external_channel_id !== slack.channel_id ||
+    actualRoom.bridge_id !== bridgeId
+  )
+    throw new AppError(
+      409,
+      "Switch room readback did not match the verified Slack connection",
+    );
   await gateway.addRoomAgents(
     roomId,
-    Object.values(agents).map((x) => x.id!),
+    roles.map((role) => current[role].id!),
   );
   await query(
     "insert into switch_rooms(user_id,switch_id,platform,channel_id) values($1,$2,'slack',$3) on conflict(user_id) do update set switch_id=excluded.switch_id,channel_id=excluded.channel_id",
@@ -168,10 +307,13 @@ export async function setupSwitch(uid: string) {
   );
   return {
     room_id: roomId,
-    agents: Object.entries(agents).map(([role, x]) => ({
+    bridge_id: bridgeId,
+    owner_id: gatewayUser.id,
+    creator_identity_id: creatorLink.id,
+    agents: roles.map((role) => ({
       role,
-      id: x.id,
-      name: x.name,
+      id: current[role].id,
+      name: current[role].name,
     })),
   };
 }

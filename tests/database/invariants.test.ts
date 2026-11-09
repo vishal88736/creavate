@@ -19,6 +19,7 @@ beforeAll(async () => {
     );
   process.env.DATABASE_URL = url;
   process.env.DATABASE_SSL = "false";
+  process.env.DATABASE_CA_CERT_PATH = "";
   process.env.APP_SECRET = "test-only-signing-key-with-more-than-32-characters";
   db = new pg.Pool({ connectionString: url });
   const tables = (

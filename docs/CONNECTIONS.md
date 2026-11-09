@@ -6,6 +6,10 @@ The site is where creators connect Google and Slack. A developer must first conf
 
 Create a fresh development project. In `.env`, set DATABASE_URL (direct PostgreSQL or the session pooler for the migration runner, not the transaction pooler), DATABASE_SSL=true, SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (publishable or legacy anon key only). A secret/service-role key is deliberately rejected from the public-key field. SUPABASE_SECRET_KEY is reserved for operator tooling and never returned to the browser.
 
+If PostgreSQL reports a certificate-chain error, download the CA certificate from your Supabase project's **Database Settings → SSL Configuration**, save it under ignored `.local/certs/`, and set `DATABASE_CA_CERT_PATH` to that file. Keep `DATABASE_SSL=true`. The server validates the certificate chain and hostname; it never bypasses TLS verification. Remove `sslmode`, `sslrootcert`, `sslcert`, `sslkey` and other TLS query options from DATABASE_URL because node-postgres otherwise replaces explicit SSL settings. See [Supabase SSL configuration](https://supabase.com/docs/guides/platform/ssl-enforcement) and [node-postgres SSL behavior](https://node-postgres.com/features/ssl).
+
+SUPABASE_URL must be the HTTPS project origin (no dashboard/API path, credentials or query). HTTP loopback is allowed only outside production. CREATOR_EMAIL is trimmed and validated; CREATOR_AUTH_USER_ID, when used, must be a UUID. Invalid startup settings report field names without echoing credentials. The development server watches `.env`; reload the browser after it restarts so it fetches updated configuration.
+
 Set CREATOR_EMAIL to the verified email that will own this deployment. Sign in using the configured Supabase Google provider or an existing verified email/password account. One creator workspace is hosted per agent-server deployment; database reads are still isolated by user ID.
 
 For Google sign-in, follow [Supabase's Google guide](https://supabase.com/docs/guides/auth/social-sign-in/auth-google), using the callback shown by your project. Add `http://127.0.0.1:5173` to Supabase's allowed site/redirect URLs for local development. Then run `npm run db:migrate`.
@@ -81,3 +85,9 @@ Use manual mode for isolated E2E batches; it disables background scanning, while
 See [VERIFICATION.md](VERIFICATION.md) for actual local checks and pending live gates.
 
 Google reconnects rotate the connection version. Previously approved plans cannot write using replacement credentials; review/reconcile any partially executed campaign before requesting a fresh plan. Stopping a run blocks new action claims, but an external request already accepted by Google may still finish; preserve its receipt or reconcile it before retrying.
+
+## When sign-in still fails after filling .env
+
+Run `npm run doctor`: configuration presence is separate from database reachability and schema readiness. Apply `npm run db:migrate` to the intended development project. A certificate-chain error needs the provider's downloaded CA configured in DATABASE_CA_CERT_PATH with DATABASE_SSL=true; preserve verification. The development launcher watches .env after restarting into the updated npm dev command. Refresh the browser after changing its public configuration.
+
+For redirect_uri_mismatch during Sign in with Google, add the exact Supabase Google-provider callback to that Google client's Authorized redirect URIs. The separate Creavate Google connection callback does not replace it. For a callback that returns to the app but leaves it signed out, keep the browser origin identical to its starting origin; set Supabase Site URL/redirect allowlist to that origin. PKCE verifier storage and the integration's state cookie are bound to the browser hostname. [Supabase Google setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google), [Supabase redirect configuration](https://supabase.com/docs/guides/auth/redirect-urls).

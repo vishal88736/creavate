@@ -3,6 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { AppError } from "@creavate/shared";
@@ -20,6 +21,12 @@ import { runtime, ingest, setupSwitch, receivePush } from "./runtime.js";
 import { decideApproval } from "./workflow.js";
 import { mcpHandler, configuredTools } from "./mcp.js";
 import { handleError } from "./errors.js";
+import { authDiagnosticHandler } from "./auth-diagnostics.js";
+import {
+  readSwitchRoom,
+  requestSwitchCreatorLink,
+  switchWorkspaceStatus,
+} from "./switch-workspace.js";
 export const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", false);
@@ -82,6 +89,7 @@ app.get("/api/health", async (_req, res) => {
 });
 app.get("/api/config", (_req, res) =>
   res.json({
+    webUrl: config.WEB_URL,
     supabaseUrl: config.SUPABASE_URL || null,
     supabaseKey: config.SUPABASE_PUBLISHABLE_KEY || null,
     configuration: readiness(),
@@ -93,6 +101,26 @@ app.get("/api/config", (_req, res) =>
     ),
     runtime: runtime.status(),
   }),
+);
+app.get("/api/setup/slack/manifest", async (_req, res) => {
+  const manifest = JSON.parse(
+    await readFile("docs/phase0/slack-app-manifest.json", "utf8"),
+  );
+  res.setHeader(
+    "Content-Disposition",
+    'attachment; filename="creavate-slack-manifest.json"',
+  );
+  res.json(manifest);
+});
+app.post(
+  "/api/auth/diagnostics",
+  rateLimit({
+    windowMs: 60000,
+    limit: 10,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+  }),
+  authDiagnosticHandler(),
 );
 app.post("/api/webhooks/gmail", async (req, res) => {
   await receivePush(req.headers.authorization, req.body);
@@ -126,6 +154,17 @@ app.get("/api/me", async (req, res) =>
       [creator(req).id],
     ),
   }),
+);
+app.get("/api/profile/switch/status", async (req, res) =>
+  res.json(await switchWorkspaceStatus(creator(req).id)),
+);
+app.post(
+  "/api/profile/switch/link",
+  rateLimit({ windowMs: 60000, limit: 3 }),
+  async (req, res) => res.json(await requestSwitchCreatorLink(creator(req).id)),
+);
+app.get("/api/switch/room", async (req, res) =>
+  res.json(await readSwitchRoom(creator(req).id)),
 );
 app.get("/api/overview", async (req, res) => {
   const uid = creator(req).id;
